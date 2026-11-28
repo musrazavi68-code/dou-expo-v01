@@ -378,9 +378,13 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
 
   private fun closeCamera() {
     cameraGeneration += 1
+    val interruptedCaptureId = pendingCaptureId
     captureTimeout?.let { handler?.removeCallbacks(it) }
     captureTimeout = null
     pendingCaptureId = 0
+    if (interruptedCaptureId > 0) {
+      onCameraError(mapOf("message" to "Camera closed before photo capture completed", "captureId" to interruptedCaptureId))
+    }
     try { session?.close() } catch (_: Exception) {}
     session = null
     try { device?.close() } catch (_: Exception) {}

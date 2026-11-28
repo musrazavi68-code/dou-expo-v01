@@ -39,6 +39,9 @@ jobs:
           mkdir -p android-signing
           printf '%s' "$KEYSTORE_B64" | base64 --decode > android-signing/upload-keystore.jks
           test -s android-signing/upload-keystore.jks
+          keytool -list -keystore android-signing/upload-keystore.jks \
+            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          echo "Persistent signing keystore and requested alias validated."
       - name: Install dependencies
         run: npm install
       - name: Validate Expo project

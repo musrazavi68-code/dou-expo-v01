@@ -67,8 +67,8 @@ jobs:
                       keyAlias System.getenv("ANDROID_KEY_ALIAS")
                       keyPassword System.getenv("ANDROID_KEY_PASSWORD")
                   }""", 1)
-          pattern = r"(release\\s*\\{[\\s\\S]*?signingConfig\\s+)signingConfigs\\.debug"
-          updated, count = re.subn(pattern, r"\\1signingConfigs.release", s, count=1)
+          pattern = r"(release\s*\{[\s\S]*?signingConfig\s+)signingConfigs\.debug"
+          updated, count = re.subn(pattern, r"\1signingConfigs.release", s, count=1)
           if count != 1:
               raise SystemExit("Could not safely locate release signingConfig in generated app/build.gradle")
           p.write_text(updated)

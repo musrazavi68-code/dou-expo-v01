@@ -1,4 +1,4 @@
-name: Dou Expo 2.3.1 Android Build and Verification
+name: Dou Expo 2.3.2 Android Build and Verification
 on:
   push:
     branches: [duo-shot-android-v4, 'fix/**']
@@ -27,6 +27,16 @@ jobs:
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Enforce monotonic Android versionCode on fix branches
+        if: github.ref_name != 'duo-shot-android-v4'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin duo-shot-android-v4 --depth=1
+          BASE_CODE="$(git show FETCH_HEAD:app.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).expo.android.versionCode)))')"
+          CURRENT_CODE="$(node -p "require('./app.json').expo.android.versionCode")"
+          echo "Base versionCode=$BASE_CODE; candidate versionCode=$CURRENT_CODE"
+          test "$CURRENT_CODE" -gt "$BASE_CODE" || { echo "versionCode must increase above the target branch before a fix branch can pass CI"; exit 1; }
+
       - name: Validate Expo dependencies
         run: npx expo install --check
       - name: TypeScript strict type check
@@ -49,26 +59,42 @@ jobs:
           mkdir -p artifacts/debug
           APK="$(find android/app/build/outputs/apk/debug -name '*.apk' -print -quit)"
           test -n "$APK"
-          cp "$APK" artifacts/debug/Dou-Expo-v2.3.1-debug.apk
+          cp "$APK" artifacts/debug/Dou-Expo-v2.3.2-debug.apk
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           AAPT="$(find "$SDK_DIR/build-tools" -type f -name aapt | sort -V | tail -1)"
           APKSIGNER="$(find "$SDK_DIR/build-tools" -type f -name apksigner | sort -V | tail -1)"
           ZIPALIGN="$(find "$SDK_DIR/build-tools" -type f -name zipalign | sort -V | tail -1)"
           APKANALYZER="$(find "$SDK_DIR" -type f -name apkanalyzer | head -1)"
           test -n "$AAPT"; test -n "$APKSIGNER"; test -n "$ZIPALIGN"; test -n "$APKANALYZER"
-          "$APKSIGNER" verify --verbose --print-certs artifacts/debug/Dou-Expo-v2.3.1-debug.apk
-          BADGING="$("$AAPT" dump badging artifacts/debug/Dou-Expo-v2.3.1-debug.apk)"
+          "$APKSIGNER" verify --verbose --print-certs artifacts/debug/Dou-Expo-v2.3.2-debug.apk
+          BADGING="$("$AAPT" dump badging artifacts/debug/Dou-Expo-v2.3.2-debug.apk)"
           echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
-          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='26' versionName='2.3.1'"
-          MIN_SDK="$("$APKANALYZER" manifest min-sdk artifacts/debug/Dou-Expo-v2.3.1-debug.apk)"
+          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='27' versionName='2.3.2'"
+          MIN_SDK="$("$APKANALYZER" manifest min-sdk artifacts/debug/Dou-Expo-v2.3.2-debug.apk)"
           test "$MIN_SDK" = "26"
-          "$ZIPALIGN" -c -v 4 artifacts/debug/Dou-Expo-v2.3.1-debug.apk
-          sha256sum artifacts/debug/Dou-Expo-v2.3.1-debug.apk > artifacts/debug/SHA256SUMS.txt
+          "$ZIPALIGN" -c -v 4 artifacts/debug/Dou-Expo-v2.3.2-debug.apk
+          sha256sum artifacts/debug/Dou-Expo-v2.3.2-debug.apk > artifacts/debug/SHA256SUMS.txt
+
+      - name: Install and launch APK on Android 11 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: Nexus 6
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            adb install -r artifacts/debug/Dou-Expo-v2.3.2-debug.apk
+            adb shell am force-stop com.mrazavi.douexpo.v2
+            adb shell monkey -p com.mrazavi.douexpo.v2 1
+            sleep 5
+            adb shell pidof com.mrazavi.douexpo.v2
 
       - name: Upload installable debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Dou-Expo-v2.3.1-Debug-APK
+          name: Dou-Expo-v2.3.2-Debug-APK
           path: artifacts/debug/*
           if-no-files-found: error
           retention-days: 30
@@ -148,8 +174,8 @@ jobs:
           mkdir -p artifacts/release
           APK="$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)"
           test -n "$APK"
-          cp "$APK" artifacts/release/Dou-Expo-v2.3.1-stable.apk
-          APK="$PWD/artifacts/release/Dou-Expo-v2.3.1-stable.apk"
+          cp "$APK" artifacts/release/Dou-Expo-v2.3.2-stable.apk
+          APK="$PWD/artifacts/release/Dou-Expo-v2.3.2-stable.apk"
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK_DIR/build-tools" -type f -name apksigner | sort -V | tail -1)"
           AAPT="$(find "$SDK_DIR/build-tools" -type f -name aapt | sort -V | tail -1)"
@@ -159,7 +185,7 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           BADGING="$("$AAPT" dump badging "$APK")"
           echo "$BADGING" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
-          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='26' versionName='2.3.1'"
+          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='27' versionName='2.3.2'"
           MIN_SDK="$("$APKANALYZER" manifest min-sdk "$APK")"
           test "$MIN_SDK" = "26"
           ENTRIES="$(unzip -Z1 "$APK")"
@@ -172,7 +198,7 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Dou-Expo-v2.3.1-Stable-Signed-APK
+          name: Dou-Expo-v2.3.2-Stable-Signed-APK
           path: artifacts/release/*
           if-no-files-found: error
           retention-days: 30

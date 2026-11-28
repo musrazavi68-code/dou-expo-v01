@@ -1,6 +1,8 @@
 name: Dou Expo 2.3.1 Android Build and Verification
 on:
   push:
+    branches: [duo-shot-android-v4, 'fix/**']
+  pull_request:
     branches: [duo-shot-android-v4]
   workflow_dispatch:
 permissions:

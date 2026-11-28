@@ -24,7 +24,7 @@ class DouExpoCameraModule : Module() {
       val wanted = if (requestedFacing == "front") CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
       val id = manager.cameraIdList.firstOrNull { cameraId ->
         manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.LENS_FACING) == wanted
-      } ?: manager.cameraIdList.firstOrNull() ?: throw Exception("No camera available")
+      } ?: throw IllegalStateException("Requested camera is unavailable")
       val c = manager.getCameraCharacteristics(id)
       val iso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
       val exposure = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)

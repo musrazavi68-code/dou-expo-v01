@@ -130,6 +130,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
       manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+      opening = true
       manager.openCamera(id, object : CameraDevice.StateCallback() {
         override fun onOpened(camera: CameraDevice) {
           opening = false

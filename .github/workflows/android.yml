@@ -1,4 +1,4 @@
-name: Dou Expo 2.3.1 Stable Signed Android Build
+name: Dou Expo 2.3.1 Android Build and Verification
 on:
   push:
     branches: [duo-shot-android-v4]
@@ -6,11 +6,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dou-expo-stable-${{ github.ref }}
+  group: dou-expo-android-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
-    name: Build and verify stable-signed APK
+    name: Build debug APK and optional stable release
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -18,11 +18,53 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Validate persistent signing credentials
+
+      - name: Install dependencies
+        run: npm ci
+      - name: Validate Expo dependencies
+        run: npx expo install --check
+      - name: Export Android JavaScript bundle
+        run: npx expo export --platform android --output-dir dist-check
+      - name: Generate native Android project
+        run: CI=1 npx expo prebuild --platform android --clean
+
+      - name: Build installable debug APK
+        run: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 --stacktrace assembleDebug
+
+      - name: Verify and stage debug APK
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/debug
+          APK="$(find android/app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          test -n "$APK"
+          cp "$APK" artifacts/debug/Dou-Expo-v2.3.1-debug.apk
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          AAPT="$(find "$SDK_DIR/build-tools" -type f -name aapt | sort -V | tail -1)"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          test -n "$AAPT"; test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose artifacts/debug/Dou-Expo-v2.3.1-debug.apk
+          "$AAPT" dump badging artifacts/debug/Dou-Expo-v2.3.1-debug.apk | grep -E "^(package:|sdkVersion:|native-code:)"
+          sha256sum artifacts/debug/Dou-Expo-v2.3.1-debug.apk > artifacts/debug/SHA256SUMS.txt
+
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dou-Expo-v2.3.1-Debug-APK
+          path: artifacts/debug/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check stable signing secrets
+        id: signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -30,27 +72,27 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          missing=0
           for name in KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!name}" ]; then
-              echo "::error::Missing GitHub Actions secret for stable Android signing: $name"
-              exit 1
+              echo "::warning::Stable release signing unavailable: missing one or more GitHub Actions secrets."
+              missing=1
             fi
           done
-          mkdir -p android-signing
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > android-signing/upload-keystore.jks
-          test -s android-signing/upload-keystore.jks
-          keytool -list -keystore android-signing/upload-keystore.jks \
-            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
-          echo "Persistent signing keystore and requested alias validated."
-      - name: Install dependencies
-        run: npm install
-      - name: Validate Expo project
-        run: npx expo install --check
-      - name: Bundle Android JavaScript
-        run: npx expo export --platform android --output-dir dist-check
-      - name: Generate native Android project
-        run: CI=1 npx expo prebuild --platform android --clean
+          if [ "$missing" -eq 0 ]; then
+            mkdir -p android-signing
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > android-signing/upload-keystore.jks
+            test -s android-signing/upload-keystore.jks
+            keytool -list -keystore android-signing/upload-keystore.jks -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Persistent signing keystore validated."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Debug APK was built. Stable release steps will be skipped until secrets are configured."
+          fi
+
       - name: Configure stable release signing
+        if: steps.signing.outputs.ready == 'true'
         env:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -63,6 +105,8 @@ jobs:
           import re
           p = Path("android/app/build.gradle")
           s = p.read_text()
+          if "signingConfigs.release" in s:
+              raise SystemExit("Release signing already configured; refusing duplicate injection")
           s = s.replace("signingConfigs {", """signingConfigs {
                   release {
                       storeFile file("upload-keystore.jks")
@@ -76,25 +120,26 @@ jobs:
               raise SystemExit("Could not safely locate release signingConfig in generated app/build.gradle")
           p.write_text(updated)
           PY
-          grep -n -A12 'release {' android/app/build.gradle | head -20
-      - name: Build signed release APK
+
+      - name: Build stable signed release APK
+        if: steps.signing.outputs.ready == 'true'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          GRADLE_OPTS: -Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
         run: |
           cd android
-          chmod +x gradlew
           ./gradlew --no-daemon --max-workers=2 --stacktrace assembleRelease
-      - name: Verify APK identity, SDK, ABIs, alignment and signature
+
+      - name: Verify stable APK and checksum
+        if: steps.signing.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          mkdir -p artifacts
+          mkdir -p artifacts/release
           APK="$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)"
           test -n "$APK"
-          cp "$APK" artifacts/Dou-Expo-v2.3.1-stable.apk
-          APK="$PWD/artifacts/Dou-Expo-v2.3.1-stable.apk"
+          cp "$APK" artifacts/release/Dou-Expo-v2.3.1-stable.apk
+          APK="$PWD/artifacts/release/Dou-Expo-v2.3.1-stable.apk"
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK_DIR/build-tools" -type f -name apksigner | sort -V | tail -1)"
           AAPT="$(find "$SDK_DIR/build-tools" -type f -name aapt | sort -V | tail -1)"
@@ -110,11 +155,14 @@ jobs:
           ENTRIES="$(unzip -Z1 "$APK")"
           for ABI in armeabi-v7a arm64-v8a; do echo "$ENTRIES" | grep -q "^lib/$ABI/"; done
           "$ZIPALIGN" -c -v 4 "$APK"
-          sha256sum "$APK" > artifacts/SHA256SUMS.txt
+          sha256sum "$APK" > artifacts/release/SHA256SUMS.txt
           rm -f android/app/upload-keystore.jks android-signing/upload-keystore.jks
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload stable signed release APK
+        if: steps.signing.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: Dou-Expo-v2.3.1-Stable-Signed-APK
-          path: artifacts/*
+          path: artifacts/release/*
           if-no-files-found: error
           retention-days: 30

@@ -53,6 +53,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private var isoRange: android.util.Range<Int>? = null
   private var exposureRange: android.util.Range<Long>? = null
   private var focusMax = 0f
+  private var autofocusMode = CaptureRequest.CONTROL_AF_MODE_OFF
   private var selectedFacing = "back"
   private var selectedIso = 0
   private var selectedExposureNs = 0L
@@ -133,6 +134,12 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
       exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
       focusMax = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+      val supportedAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList() ?: emptyList()
+      autofocusMode = when {
+        supportedAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        supportedAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> CaptureRequest.CONTROL_AF_MODE_OFF
+      }
       flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
       manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
@@ -300,7 +307,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
       builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, selectedFocusDiopters.coerceIn(0f, focusMax))
     } else {
-      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+      builder.set(CaptureRequest.CONTROL_AF_MODE, autofocusMode)
     }
     if (selectedAwb >= 0) {
       builder.set(CaptureRequest.CONTROL_AWB_MODE, selectedAwb)
@@ -357,17 +364,13 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         val activeSession = session ?: throw IllegalStateException("Camera session is not ready")
         val reader = jpegReader ?: throw IllegalStateException("Photo output is not ready")
         if (generation != cameraGeneration) throw IllegalStateException("Camera changed before capture")
-        val afModes = cameraManager?.getCameraCharacteristics(cameraId ?: "")
-          ?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList() ?: emptyList()
-        val autofocusAvailable = selectedFocusDiopters < 0f &&
-          (afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ||
-            afModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO))
+        val autofocusAvailable = selectedFocusDiopters < 0f && autofocusMode != CaptureRequest.CONTROL_AF_MODE_OFF
         if (!autofocusAvailable) {
           issueStillCapture(camera, activeSession, reader, captureId, generation, h)
           return@post
         }
         val previewBuilder = previewRequest ?: throw IllegalStateException("Preview request is not ready")
-        previewBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        previewBuilder.set(CaptureRequest.CONTROL_AF_MODE, autofocusMode)
         previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
         val completed = AtomicBoolean(false)
         var framesRemaining = 20

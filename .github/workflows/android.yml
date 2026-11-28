@@ -81,7 +81,7 @@ jobs:
           api-level: 30
           target: default
           arch: x86_64
-          profile: Nexus 6
+          profile: Pixel_2
           disable-animations: true
           script: |
             set -euo pipefail

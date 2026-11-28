@@ -33,6 +33,9 @@ Workflow رسمی در `.github/workflows/android.yml` با نام `Dou Expo 2.3
 
 پس از ثبت Secretها، همین Workflow را از GitHub Actions با گزینه Run workflow روی شاخه `duo-shot-android-v4` اجرا کنید. در صورت موفقیت امضا، علاوه بر Debug، باید artifact با نام `Dou-Expo-v2.3.2-Stable-Signed-APK` و فایل checksum ایجاد شود.
 
+## پایش و آزمون خودکار
+Workflow روی شاخه‌های اصلاحی و Pull Requestها اجرا می‌شود، افزایش `versionCode` نسبت به شاخه هدف را کنترل می‌کند و APK آزمایشی را روی شبیه‌ساز Android 11 / API 30 نصب و اجرا می‌کند. این تست شبیه‌ساز جای آزمون Samsung A50 واقعی را نمی‌گیرد.
+
 ## وضعیت دوربین
 ماژول Native Camera2 در این شاخه پیاده‌سازی شده است: اتصال CameraDevice و CameraCaptureSession به TextureView، پیش‌نمایش زنده، ثبت JPEG با ImageReader، کنترل‌های دستی ISO/زمان نوردهی در دستگاه‌های دارای MANUAL_SENSOR، فوکوس دستی، AWB، چراغ، زوم و Focus Peaking تقریبی مبتنی بر لبه‌های روشنایی. موفقیت Build فقط کامپایل را تأیید می‌کند؛ فوکوس، AWB، زوم، بازخورد صوتی/لمسی، Focus Peaking، جهت تصویر و پایداری چرخه عمر همچنان باید روی گوشی واقعی آزمایش شوند. جزئیات و محدودیت‌ها در [docs/CAMERA2_NATIVE_STATUS.md](docs/CAMERA2_NATIVE_STATUS.md) ثبت شده است.
 

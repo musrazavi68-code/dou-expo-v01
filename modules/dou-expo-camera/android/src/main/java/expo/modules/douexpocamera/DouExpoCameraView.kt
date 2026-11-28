@@ -209,8 +209,19 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
             file.delete()
           }
         } catch (e: Exception) {
-          capturePending.set(false)
-          onCameraError(mapOf("message" to (e.message ?: "Photo capture failed")))
+          val failedCaptureId = pendingCaptureId
+          if (failedCaptureId > 0) {
+            pendingCaptureId = 0
+            capturePending.set(false)
+            captureTimeout?.let { handler?.removeCallbacks(it) }
+            captureTimeout = null
+          } else {
+            capturePending.set(false)
+          }
+          onCameraError(mapOf(
+            "message" to (e.message ?: "Photo capture failed"),
+            "captureId" to failedCaptureId
+          ))
         } finally { image?.close() }
       }, handler)
       yuvReader?.close()

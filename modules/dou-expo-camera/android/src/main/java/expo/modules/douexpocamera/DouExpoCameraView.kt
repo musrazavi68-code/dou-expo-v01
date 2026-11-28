@@ -7,6 +7,8 @@ import android.graphics.SurfaceTexture
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.view.View
 import android.hardware.camera2.*
 import android.media.Image
@@ -183,6 +185,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         ?.maxByOrNull { it.width * it.height } ?: jpegSizes?.maxByOrNull { it.width * it.height }
         ?: size
       texture.setDefaultBufferSize(size.width, size.height)
+      preview.post { configurePreviewTransform(preview.width, preview.height, size) }
       val newPreviewSurface = Surface(texture)
       previewSurface?.release()
       previewSurface = newPreviewSurface
@@ -424,8 +427,41 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     super.onDetachedFromWindow()
   }
 
-  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { openCamera() }
-  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+  private fun configurePreviewTransform(viewWidth: Int, viewHeight: Int, bufferSize: Size? = null) {
+    if (viewWidth <= 0 || viewHeight <= 0) return
+    val output = bufferSize ?: run {
+      val map = cameraId?.let { cameraManager?.getCameraCharacteristics(it)?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
+      val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: return
+      sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull { it.width * it.height }
+        ?: sizes.maxByOrNull { it.width * it.height } ?: return
+    }
+    val rotation = preview.display?.rotation ?: Surface.ROTATION_0
+    val sensorOrientation = cameraId?.let { cameraManager?.getCameraCharacteristics(it)?.get(CameraCharacteristics.SENSOR_ORIENTATION) } ?: 0
+    val relativeRotation = (sensorOrientation - rotation * 90 + 360) % 360
+    val matrix = Matrix()
+    val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+    val bufferRect = if (relativeRotation == 90 || relativeRotation == 270) {
+      RectF(0f, 0f, output.height.toFloat(), output.width.toFloat())
+    } else {
+      RectF(0f, 0f, output.width.toFloat(), output.height.toFloat())
+    }
+    val centerX = viewRect.centerX()
+    val centerY = viewRect.centerY()
+    bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+    val scale = max(viewWidth.toFloat() / bufferRect.width(), viewHeight.toFloat() / bufferRect.height())
+    matrix.postScale(scale, scale, centerX, centerY)
+    if (relativeRotation == 90 || relativeRotation == 270) matrix.postRotate(relativeRotation.toFloat(), centerX, centerY)
+    preview.setTransform(matrix)
+  }
+
+  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+    openCamera()
+    configurePreviewTransform(width, height)
+  }
+  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+    configurePreviewTransform(width, height)
+  }
   override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean { closeCamera(); return true }
   override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
 

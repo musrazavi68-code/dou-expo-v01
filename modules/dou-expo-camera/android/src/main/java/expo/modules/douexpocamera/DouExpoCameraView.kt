@@ -448,7 +448,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     val centerX = viewRect.centerX()
     val centerY = viewRect.centerY()
     bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
-    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER)
     val scale = max(viewWidth.toFloat() / bufferRect.width(), viewHeight.toFloat() / bufferRect.height())
     matrix.postScale(scale, scale, centerX, centerY)
     if (relativeRotation == 90 || relativeRotation == 270) matrix.postRotate(relativeRotation.toFloat(), centerX, centerY)

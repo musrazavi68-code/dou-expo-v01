@@ -62,6 +62,10 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private var opening = false
   private var yuvOutputActive = false
   private var peakingTemporarilyUnavailable = false
+  // Invalidates late Camera2 callbacks after close/reopen or a facing change.
+  private var cameraGeneration = 0L
+  private var pendingCaptureId = 0
+  private var captureTimeout: Runnable? = null
 
   init {
     addView(preview, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -131,20 +135,29 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
       manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
       opening = true
+      val generation = cameraGeneration
       manager.openCamera(id, object : CameraDevice.StateCallback() {
         override fun onOpened(camera: CameraDevice) {
+          if (generation != cameraGeneration || !isAttachedToWindow || !preview.isAvailable) {
+            camera.close()
+            return
+          }
           opening = false
           device = camera
-          createPreviewSession()
+          createPreviewSession(generation)
         }
         override fun onDisconnected(camera: CameraDevice) {
+          camera.close()
+          if (generation != cameraGeneration) return
           opening = false
-          camera.close(); if (device === camera) device = null
+          if (device === camera) device = null
           onCameraError(mapOf("message" to "Camera disconnected"))
         }
         override fun onError(camera: CameraDevice, error: Int) {
+          camera.close()
+          if (generation != cameraGeneration) return
           opening = false
-          camera.close(); if (device === camera) device = null
+          if (device === camera) device = null
           onCameraError(mapOf("message" to "Camera2 error: $error"))
         }
       }, handler)
@@ -154,8 +167,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     }
   }
 
-  private fun createPreviewSession() {
+  private fun createPreviewSession(generation: Long = cameraGeneration) {
     val camera = device ?: return
+    if (generation != cameraGeneration) return
     val texture = preview.surfaceTexture ?: return
     try {
       val streamMap = cameraManager!!.getCameraCharacteristics(cameraId!!).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -184,8 +198,16 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
           buffer.get(bytes)
           val file = File(context.cacheDir, "dou-shot-${System.currentTimeMillis()}.jpg")
           FileOutputStream(file).use { it.write(bytes) }
-          capturePending.set(false)
-          onPhotoCaptured(mapOf("uri" to Uri.fromFile(file).toString(), "width" to capturedImage.width, "height" to capturedImage.height))
+          val captureId = pendingCaptureId
+          if (capturePending.get() && captureId > 0) {
+            capturePending.set(false)
+            pendingCaptureId = 0
+            captureTimeout?.let { handler?.removeCallbacks(it) }
+            captureTimeout = null
+            onPhotoCaptured(mapOf("uri" to Uri.fromFile(file).toString(), "width" to capturedImage.width, "height" to capturedImage.height, "captureId" to captureId))
+          } else {
+            file.delete()
+          }
         } catch (e: Exception) {
           capturePending.set(false)
           onCameraError(mapOf("message" to (e.message ?: "Photo capture failed")))
@@ -214,7 +236,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       if (yuvOutputActive) outputSurfaces.add(yuvReader!!.surface)
       camera.createCaptureSession(outputSurfaces, object : CameraCaptureSession.StateCallback() {
         override fun onConfigured(configured: CameraCaptureSession) {
-          if (device !== camera) { configured.close(); return }
+          if (device !== camera || generation != cameraGeneration || !isAttachedToWindow) { configured.close(); return }
           session = configured
           try {
             previewRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -228,7 +250,16 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
           } catch (e: Exception) { onCameraError(mapOf("message" to (e.message ?: "Preview request failed"))) }
         }
         override fun onConfigureFailed(failed: CameraCaptureSession) {
-          if (yuvOutputActive) { yuvReader?.close(); yuvReader = null; yuvOutputActive = false; peakingTemporarilyUnavailable = true; peakingOverlay.visibility = View.GONE; createPreviewSession() } else onCameraError(mapOf("message" to "Camera2 preview session configuration failed"))
+          failed.close()
+          if (generation != cameraGeneration || device !== camera) return
+          if (yuvOutputActive) {
+            yuvReader?.close(); yuvReader = null; yuvOutputActive = false
+            peakingTemporarilyUnavailable = true
+            peakingOverlay.visibility = View.GONE
+            createPreviewSession(generation)
+          } else {
+            onCameraError(mapOf("message" to "Camera2 preview session configuration failed"))
+          }
         }
       }, handler)
     } catch (e: Exception) {
@@ -293,6 +324,18 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private fun captureStill() {
     if (!capturePending.compareAndSet(false, true)) return
     val h = handler ?: run { capturePending.set(false); return }
+    val captureId = requestedCapture
+    pendingCaptureId = captureId
+    val timeout = Runnable {
+      if (pendingCaptureId == captureId) {
+        pendingCaptureId = 0
+        capturePending.set(false)
+        captureTimeout = null
+        onCameraError(mapOf("message" to "Photo capture timed out. Please try again.", "captureId" to captureId))
+      }
+    }
+    captureTimeout = timeout
+    h.postDelayed(timeout, 10000L)
     h.post {
       try {
         val camera = device ?: throw IllegalStateException("Camera is not ready")
@@ -312,18 +355,32 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         }
         activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
           override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-            capturePending.set(false)
-            onCameraError(mapOf("message" to "Still capture failed: ${failure.reason}"))
+            if (pendingCaptureId == captureId) {
+              pendingCaptureId = 0
+              capturePending.set(false)
+              captureTimeout?.let { h.removeCallbacks(it) }
+              captureTimeout = null
+            }
+            onCameraError(mapOf("message" to "Still capture failed: ${failure.reason}", "captureId" to captureId))
           }
         }, h)
       } catch (e: Exception) {
-        capturePending.set(false)
-        onCameraError(mapOf("message" to (e.message ?: "Still capture failed")))
+        if (pendingCaptureId == captureId) {
+          pendingCaptureId = 0
+          capturePending.set(false)
+          captureTimeout?.let { h.removeCallbacks(it) }
+          captureTimeout = null
+        }
+        onCameraError(mapOf("message" to (e.message ?: "Still capture failed"), "captureId" to captureId))
       }
     }
   }
 
   private fun closeCamera() {
+    cameraGeneration += 1
+    captureTimeout?.let { handler?.removeCallbacks(it) }
+    captureTimeout = null
+    pendingCaptureId = 0
     try { session?.close() } catch (_: Exception) {}
     session = null
     try { device?.close() } catch (_: Exception) {}

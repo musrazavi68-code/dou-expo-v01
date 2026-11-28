@@ -388,8 +388,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
             val state = result.get(CaptureResult.CONTROL_AF_STATE)
             if (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
               state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
-              state == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
-              state == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED) {
+              state == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED) {
               finishFocus()
             } else if (--framesRemaining <= 0) {
               finishFocus()
@@ -531,6 +530,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     val scale = max(viewWidth.toFloat() / bufferRect.width(), viewHeight.toFloat() / bufferRect.height())
     matrix.postScale(scale, scale, centerX, centerY)
     if (relativeRotation == 90 || relativeRotation == 270) matrix.postRotate(relativeRotation.toFloat(), centerX, centerY)
+    if (selectedFacing == "front") matrix.postScale(-1f, 1f, centerX, centerY)
     preview.setTransform(matrix)
   }
 

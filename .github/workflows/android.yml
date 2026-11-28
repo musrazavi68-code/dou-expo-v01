@@ -75,6 +75,14 @@ jobs:
           "$ZIPALIGN" -c -v 4 artifacts/debug/Dou-Expo-v2.3.2-debug.apk
           sha256sum artifacts/debug/Dou-Expo-v2.3.2-debug.apk > artifacts/debug/SHA256SUMS.txt
 
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dou-Expo-v2.3.2-Debug-APK
+          path: artifacts/debug/*
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Install and launch APK on Android 11 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -82,6 +90,8 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_2
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          emulator-boot-timeout: 600
           disable-animations: true
           script: |
             set -euo pipefail
@@ -90,14 +100,6 @@ jobs:
             adb shell monkey -p com.mrazavi.douexpo.v2 1
             sleep 5
             adb shell pidof com.mrazavi.douexpo.v2
-
-      - name: Upload installable debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Dou-Expo-v2.3.2-Debug-APK
-          path: artifacts/debug/*
-          if-no-files-found: error
-          retention-days: 30
 
       - name: Check stable signing secrets
         id: signing

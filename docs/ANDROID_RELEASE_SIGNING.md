@@ -48,10 +48,11 @@ base64 -w 0 dou-expo-release.jks
 
 ## 4) اجرای ساخت
 
-به Actions بروید، workflow با نام `Dou Expo 2.3.1 Stable Signed Android Build` را انتخاب کنید، شاخه `duo-shot-android-v4` را برگزینید و Run workflow را بزنید.
+به Actions بروید و workflow با نام `Dou Expo 2.3.1 Android Build and Verification` را انتخاب کنید. شاخه `duo-shot-android-v4` را برگزینید و Run workflow را بزنید. این workflow ابتدا APK آزمایشی Debug را می‌سازد و بررسی می‌کند. اگر هر چهار Secret امضا موجود و معتبر باشند، ساخت Release امضاشده نیز انجام می‌شود؛ در غیر این صورت فقط مرحله‌های Release رد می‌شوند و Debug artifact همچنان منتشر می‌شود.
 
 Workflow باید:
 - وابستگی‌ها و پیکربندی Expo را بررسی کند؛
+- امضای APK آزمایشی Debug را با apksigner اعتبارسنجی کند و checksum آن را بسازد؛
 - پروژه Android را تولید کند و Release را بسازد؛
 - امضای APK را با apksigner بررسی کند؛
 - package، versionCode، versionName و minSdk را کنترل کند؛
@@ -59,7 +60,7 @@ Workflow باید:
 - zip alignment و SHA-256 را بررسی کند؛
 - APK و فایل checksum را به‌صورت artifact با نام `Dou-Expo-v2.3.1-Stable-Signed-APK` منتشر کند.
 
-اگر هر مرحله شکست خورد، APK را نسخه نهایی تلقی نکنید. گزارش همان مرحله باید بررسی شود.
+اگر هر مرحله شکست خورد، APK را نسخه نهایی تلقی نکنید. گزارش همان مرحله باید بررسی شود. موفقیت Debug به معنی موفقیت امضای پایدار نیست؛ در اجرای بدون Secrets فقط artifact آزمایشی Debug در دسترس خواهد بود.
 
 ## 5) نصب و بررسی روی گوشی
 

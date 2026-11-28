@@ -1,10 +1,10 @@
-# Dou Expo 2.3.1 — Multiple Exposure Studio
+# Dou Expo 2.3.2 — Multiple Exposure Studio
 
 شاخه پایدار توسعه اندروید: `duo-shot-android-v4`
 
 ## شناسه و سازگاری هدف
-- Version: 2.3.1
-- Android versionCode: 26
+- Version: 2.3.2
+- Android versionCode: 27
 - Application ID: `com.mrazavi.douexpo.v2`
 - Minimum Android: 8.0 / API 26
 - Android ABIs هدف: `armeabi-v7a` و `arm64-v8a`
@@ -23,7 +23,7 @@ cd android
 ```
 
 ## ساخت Release امضاشده
-Workflow رسمی در `.github/workflows/android.yml` با نام `Dou Expo 2.3.1 Android Build and Verification` قرار دارد. این Workflow همیشه APK آزمایشی Debug را می‌سازد؛ ساخت Release امضاشده به ثبت چهار GitHub Actions Secret زیر وابسته است. اگر Secretها موجود نباشند، مرحله‌های امضای پایدار رد می‌شوند و فقط APK آزمایشی تولید می‌شود:
+Workflow رسمی در `.github/workflows/android.yml` با نام `Dou Expo 2.3.2 Android Build and Verification` قرار دارد. این Workflow همیشه APK آزمایشی Debug را می‌سازد؛ ساخت Release امضاشده به ثبت چهار GitHub Actions Secret زیر وابسته است. اگر Secretها موجود نباشند، مرحله‌های امضای پایدار رد می‌شوند و فقط APK آزمایشی تولید می‌شود:
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
@@ -31,7 +31,7 @@ Workflow رسمی در `.github/workflows/android.yml` با نام `Dou Expo 2.3
 
 راهنمای ساخت کلید با Windows یا Android/Termux و ثبت امن Secretها: [docs/ANDROID_RELEASE_SIGNING.md](docs/ANDROID_RELEASE_SIGNING.md).
 
-پس از ثبت Secretها، همین Workflow را از GitHub Actions با گزینه Run workflow روی شاخه `duo-shot-android-v4` اجرا کنید. در صورت موفقیت امضا، علاوه بر Debug، باید artifact با نام `Dou-Expo-v2.3.1-Stable-Signed-APK` و فایل checksum ایجاد شود.
+پس از ثبت Secretها، همین Workflow را از GitHub Actions با گزینه Run workflow روی شاخه `duo-shot-android-v4` اجرا کنید. در صورت موفقیت امضا، علاوه بر Debug، باید artifact با نام `Dou-Expo-v2.3.2-Stable-Signed-APK` و فایل checksum ایجاد شود.
 
 ## وضعیت دوربین
 ماژول Native Camera2 در این شاخه پیاده‌سازی شده است: اتصال CameraDevice و CameraCaptureSession به TextureView، پیش‌نمایش زنده، ثبت JPEG با ImageReader، کنترل‌های دستی ISO/زمان نوردهی در دستگاه‌های دارای MANUAL_SENSOR، فوکوس دستی، AWB، چراغ، زوم و Focus Peaking تقریبی مبتنی بر لبه‌های روشنایی. موفقیت Build فقط کامپایل را تأیید می‌کند؛ فوکوس، AWB، زوم، بازخورد صوتی/لمسی، Focus Peaking، جهت تصویر و پایداری چرخه عمر همچنان باید روی گوشی واقعی آزمایش شوند. جزئیات و محدودیت‌ها در [docs/CAMERA2_NATIVE_STATUS.md](docs/CAMERA2_NATIVE_STATUS.md) ثبت شده است.

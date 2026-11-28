@@ -1,34 +1,33 @@
 # Android Camera2 native integration status
 
-## Implemented in this branch
-- Local Expo module registration under `modules/dou-expo-camera`.
-- Runtime camera discovery by requested lens facing.
-- Capability metadata from CameraCharacteristics: manual sensor capability, ISO range, exposure-time range, manual post-processing capability, AF modes, minimum focus distance, AWB modes, AE compensation range, focal lengths, zoom ratio range (API 30+), flash availability and hardware level.
+## Implemented in source (device validation still required)
+- Expo native module registration under `modules/dou-expo-camera`.
+- Camera2 discovery and capability metadata from `CameraCharacteristics`.
+- Native Android `TextureView` preview backed by `CameraDevice` and `CameraCaptureSession`.
+- JPEG still capture through an `ImageReader`; the native view returns a cache-file URI and image dimensions.
+- Preview and still-capture requests share the same Camera2 session and apply the selected settings.
+- Capability-gated manual sensor ISO and exposure time, manual lens focus distance, AWB mode, torch, zoom ratio on API 30+ and crop-region zoom on older API levels.
+- Optional YUV luma edge overlay used as a basic focus-peaking approximation.
 - Native zoom tick and shutter haptic feedback.
-- JavaScript currently reads and displays camera capability ranges; camera preview and still capture are still owned by `expo-camera`.
+- JavaScript mounts the native Camera2 view on Android and resolves capture events; non-Android platforms continue to use `expo-camera`.
+- Camera opening now marks the asynchronous open operation as pending to prevent duplicate concurrent `openCamera` requests.
 
-## Not implemented yet — do not expose as working controls
-The module does **not** own a CameraDevice, CameraCaptureSession, ImageReader, Surface or CaptureRequest. Therefore it cannot currently apply manual ISO, exposure time, lens focus distance or AWB to the live preview or captured image. Capability discovery is not equivalent to manual camera control.
+## Important limitations
+- Source implementation is not proof of a successful Android build or reliable operation on every physical device. CI compilation and device testing remain required.
+- Manual ISO/exposure are applied together only when the camera advertises MANUAL_SENSOR. Unsupported values are clamped to the reported ranges; devices with incomplete vendor implementations may still reject requests.
+- AWB modes are passed through from the UI. The caller must select a value from `awbModes`; arbitrary integers are not valid.
+- The focus-peaking overlay is a lightweight luma-gradient edge detector, not a calibrated focus metric. It may be disabled automatically if the camera cannot configure the extra YUV output.
+- The capture URI is stored in the application cache. The caller must copy it into persistent app storage or the media library if it needs to survive cache cleanup.
+- Front-camera JPEG orientation and preview mirroring should be verified on real devices.
+- Expo camera permission is requested by the JavaScript UI; the native view reports an error if permission is not already granted.
 
-## Required next engineering step
-Implement a native Android view (Expo View/React Native view manager) that owns one Camera2 pipeline:
-1. Open the selected camera on a dedicated HandlerThread after CAMERA permission is granted.
-2. Create a preview Surface and an ImageReader JPEG/YUV output surface.
-3. Configure one CameraCaptureSession with preview and still-capture outputs.
-4. Apply validated CONTROL_MODE, AE_MODE, SENSOR_SENSITIVITY, SENSOR_EXPOSURE_TIME, LENS_FOCUS_DISTANCE, CONTROL_AF_MODE, CONTROL_AWB_MODE and CONTROL_AWB_LOCK keys according to camera capabilities.
-5. Rebuild requests when controls change; keep auto modes as safe fallbacks.
-6. Capture a still from the same session and return an app-readable URI; do not open a second camera from expo-camera.
-7. Handle lifecycle, rotation, camera switching, device disconnect, permission revocation, session failure and release of every Surface/Image/CameraDevice.
-8. Only then add live focus peaking from YUV frames, with throttling and a switch to avoid unnecessary GPU/CPU load.
-
-## Compatibility and validation
-- Camera2 manual controls are device-specific. Check REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR and per-key ranges before enabling controls.
-- Focus distance is measured in diopters; zero means infinity. A positive minimum-focus-distance is required for manual lens positioning.
-- AWB modes must be selected from CONTROL_AWB_AVAILABLE_MODES, not assumed.
-- Zoom ratio is API 30+; older devices need crop-region zoom.
-- Validate on at least one API 26-29 phone and one API 30+ phone, front/back cameras, denied permission, camera contention, rotation, background/foreground and thermal throttling.
-- Measure 1-, 2-, 5- and 9-layer editor memory separately from camera preview memory.
-- Export tests should verify actual pixel dimensions and decode the exported file; a UI label alone is not proof of 2K/3K/4K output.
+## Required validation
+1. Build Debug and Release APKs in GitHub Actions; inspect Gradle output and APK verification.
+2. Install and launch on at least one API 26-29 phone and one API 30+ phone.
+3. Test front/back switching, permission denied/re-granted, camera contention, background/foreground, rotation, disconnect and rapid repeated shutter taps.
+4. Confirm live preview responds to ISO, exposure, focus, AWB, torch and zoom; inspect EXIF/orientation and actual captured image values where possible.
+5. Test memory and thermal behavior with focus peaking off/on and with 1, 2, 5 and 9 editor layers.
+6. Verify exported image dimensions by decoding the actual file, not by relying on a UI label.
 
 ## Release gate
-Do not create a production release until Android CI builds, APK identity/ABI checks pass, APK installs and launches, camera capture works, editor regression tests pass, and real-device camera/memory/export tests are recorded. A GitHub Actions build does not prove physical-device behavior.
+Do not label this build production-ready until CI passes, APK signature/package/version/minSdk/ABI/alignment checks pass, installation and launch are verified, camera capture and editor regression tests pass, and real-device results are recorded. A GitHub Actions build does not prove physical-device behavior.

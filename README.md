@@ -23,7 +23,7 @@ cd android
 ```
 
 ## ساخت Release امضاشده
-Workflow رسمی در `.github/workflows/android.yml` قرار دارد و APK را فقط با کلید پایدار امضا می‌کند. قبل از اجرای موفق باید چهار GitHub Actions Secret زیر در تنظیمات مخزن ثبت شوند:
+Workflow رسمی در `.github/workflows/android.yml` با نام `Dou Expo 2.3.1 Android Build and Verification` قرار دارد. این Workflow همیشه APK آزمایشی Debug را می‌سازد؛ ساخت Release امضاشده به ثبت چهار GitHub Actions Secret زیر وابسته است. اگر Secretها موجود نباشند، مرحله‌های امضای پایدار رد می‌شوند و فقط APK آزمایشی تولید می‌شود:
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
@@ -31,10 +31,10 @@ Workflow رسمی در `.github/workflows/android.yml` قرار دارد و APK 
 
 راهنمای ساخت کلید با Windows یا Android/Termux و ثبت امن Secretها: [docs/ANDROID_RELEASE_SIGNING.md](docs/ANDROID_RELEASE_SIGNING.md).
 
-پس از ثبت Secretها، از GitHub Actions، workflow با نام `Dou Expo 2.3.1 Stable Signed Android Build` را با گزینه Run workflow روی همین شاخه اجرا کنید. خروجی موفق باید artifact با نام `Dou-Expo-v2.3.1-Stable-Signed-APK` و فایل checksum داشته باشد.
+پس از ثبت Secretها، همین Workflow را از GitHub Actions با گزینه Run workflow روی شاخه `duo-shot-android-v4` اجرا کنید. در صورت موفقیت امضا، علاوه بر Debug، باید artifact با نام `Dou-Expo-v2.3.1-Stable-Signed-APK` و فایل checksum ایجاد شود.
 
 ## وضعیت دوربین
-ماژول Native فعلاً مشخصات و قابلیت‌های Camera2 را شناسایی می‌کند؛ هنوز مالکیت کامل CameraDevice/CameraCaptureSession و اعمال واقعی کنترل دستی ISO، زمان نوردهی، فوکوس و AWB در preview/capture پیاده‌سازی نشده است. زوم فعلی از API دوربین Expo استفاده می‌کند. جزئیات در [docs/CAMERA2_NATIVE_STATUS.md](docs/CAMERA2_NATIVE_STATUS.md) ثبت شده است.
+ماژول Native Camera2 در این شاخه پیاده‌سازی شده است: اتصال CameraDevice و CameraCaptureSession به TextureView، پیش‌نمایش زنده، ثبت JPEG با ImageReader، کنترل‌های دستی ISO/زمان نوردهی در دستگاه‌های دارای MANUAL_SENSOR، فوکوس دستی، AWB، چراغ، زوم و Focus Peaking تقریبی مبتنی بر لبه‌های روشنایی. موفقیت Build فقط کامپایل را تأیید می‌کند؛ فوکوس، AWB، زوم، بازخورد صوتی/لمسی، Focus Peaking، جهت تصویر و پایداری چرخه عمر همچنان باید روی گوشی واقعی آزمایش شوند. جزئیات و محدودیت‌ها در [docs/CAMERA2_NATIVE_STATUS.md](docs/CAMERA2_NATIVE_STATUS.md) ثبت شده است.
 
 ## دروازه تأیید انتشار
 کامپایل موفق به‌تنهایی به معنی تأیید نصب و عملکرد واقعی نیست. قبل از انتشار نهایی باید امضای APK، شناسه بسته، versionCode، حداقل SDK، ABIها، alignment و SHA-256 بررسی شوند؛ سپس نصب، اجرا، مجوز دوربین، لمس چندگانه، حافظه و خروجی روی گوشی واقعی آزمایش شوند.

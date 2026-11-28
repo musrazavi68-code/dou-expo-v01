@@ -11,6 +11,10 @@
 - Native zoom tick and shutter haptic feedback.
 - JavaScript mounts the native Camera2 view on Android and resolves capture events; non-Android platforms continue to use `expo-camera`.
 - Camera opening now marks the asynchronous open operation as pending to prevent duplicate concurrent `openCamera` requests.
+- Preview transform is recalculated on surface size changes and applies sensor/display rotation, center-crop scaling, and front-camera preview mirroring.
+- Still capture triggers Camera2 autofocus when supported and waits for a focused/locked AF state (with a bounded frame/time fallback) before issuing the JPEG request.
+- Camera generation tokens invalidate stale callbacks after close/reopen or camera-facing changes; window focus loss closes the camera and focus regain attempts to reopen it.
+- Focus-peaking edge points are stored in a bounded primitive buffer to avoid per-frame boxed-float allocation.
 
 ## Important limitations
 - Source implementation is not proof of a successful Android build or reliable operation on every physical device. CI compilation and device testing remain required.
@@ -24,7 +28,7 @@
 ## Required validation
 1. Build Debug and Release APKs in GitHub Actions; inspect Gradle output and APK verification.
 2. Install and launch on at least one API 26-29 phone and one API 30+ phone.
-3. Test front/back switching, permission denied/re-granted, camera contention, background/foreground, rotation, disconnect and rapid repeated shutter taps.
+3. Test front/back switching and front preview mirroring, permission denied/re-granted, camera contention, background/foreground, rotation, disconnect, autofocus lock/failure fallback and rapid repeated shutter taps.
 4. Confirm live preview responds to ISO, exposure, focus, AWB, torch and zoom; inspect EXIF/orientation and actual captured image values where possible.
 5. Test memory and thermal behavior with focus peaking off/on and with 1, 2, 5 and 9 editor layers.
 6. Verify exported image dimensions by decoding the actual file, not by relying on a UI label.

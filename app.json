@@ -2,7 +2,7 @@
   "expo": {
     "name": "Dou Expo",
     "slug": "dou-expo-v2",
-    "version": "2.3.0",
+    "version": "2.3.1",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "newArchEnabled": false,
@@ -11,7 +11,7 @@
     },
     "android": {
       "package": "com.mrazavi.douexpo.v2",
-      "versionCode": 25,
+      "versionCode": 26,
       "permissions": [
         "CAMERA",
         "VIBRATE"
@@ -53,7 +53,7 @@
       ]
     ],
     "extra": {
-      "appVersion": "2.3.0",
+      "appVersion": "2.3.1",
       "developer": "M.Razavi"
     },
     "autolinking": {

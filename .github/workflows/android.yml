@@ -1,17 +1,16 @@
-name: Dou Expo 2.3.0 Android Build
+name: Dou Expo 2.3.1 Stable Signed Android Build
 on:
   push:
-    branches: [dou-expo-v2.3.0-rebuild, duo-shot-android-v4]
-    tags: ['v2.3.0']
+    branches: [duo-shot-android-v4]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: dou-expo-2.3.0-${{ github.ref }}
+  group: dou-expo-stable-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
-    name: Build and verify Dou Expo 2.3.0 APK
+    name: Build and verify stable-signed APK
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -23,6 +22,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Validate persistent signing credentials
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub Actions secret for stable Android signing: $name"
+              exit 1
+            fi
+          done
+          mkdir -p android-signing
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > android-signing/upload-keystore.jks
+          test -s android-signing/upload-keystore.jks
       - name: Install dependencies
         run: npm install
       - name: Validate Expo project
@@ -31,56 +47,71 @@ jobs:
         run: npx expo export --platform android --output-dir dist-check
       - name: Generate native Android project
         run: CI=1 npx expo prebuild --platform android --clean
-      - name: Configure supported phone ABIs
-        run: |
-          if grep -q '^reactNativeArchitectures=' android/gradle.properties; then
-            sed -i 's/^reactNativeArchitectures=.*/reactNativeArchitectures=armeabi-v7a,arm64-v8a/' android/gradle.properties
-          else
-            echo 'reactNativeArchitectures=armeabi-v7a,arm64-v8a' >> android/gradle.properties
-          fi
-      - name: Build debug APK
+      - name: Configure stable release signing
         env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cp android-signing/upload-keystore.jks android/app/upload-keystore.jks
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+          s = s.replace("signingConfigs {", """signingConfigs {
+                  release {
+                      storeFile file("upload-keystore.jks")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                  }""", 1)
+          pattern = r"(release\\s*\\{[\\s\\S]*?signingConfig\\s+)signingConfigs\\.debug"
+          updated, count = re.subn(pattern, r"\\1signingConfigs.release", s, count=1)
+          if count != 1:
+              raise SystemExit("Could not safely locate release signingConfig in generated app/build.gradle")
+          p.write_text(updated)
+          PY
+          grep -n -A12 'release {' android/app/build.gradle | head -20
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           GRADLE_OPTS: -Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 --stacktrace assembleDebug
-      - name: Verify APK identity, SDK, ABIs and alignment
+          ./gradlew --no-daemon --max-workers=2 --stacktrace assembleRelease
+      - name: Verify APK identity, SDK, ABIs, alignment and signature
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          APK="$(find android/app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          APK="$(find android/app/build/outputs/apk/release -name '*.apk' -print -quit)"
           test -n "$APK"
-          cp "$APK" artifacts/Dou-Expo-v2.3.0-debug.apk
-          APK="$PWD/artifacts/Dou-Expo-v2.3.0-debug.apk"
+          cp "$APK" artifacts/Dou-Expo-v2.3.1-stable.apk
+          APK="$PWD/artifacts/Dou-Expo-v2.3.1-stable.apk"
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK_DIR/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          AAPT="$(find "$SDK_DIR/build-tools" -type f \( -name aapt -o -name aapt2 \) | sort -V | tail -1)"
+          AAPT="$(find "$SDK_DIR/build-tools" -type f -name aapt | sort -V | tail -1)"
           APKANALYZER="$(find "$SDK_DIR" -type f -name apkanalyzer | head -1)"
           ZIPALIGN="$(find "$SDK_DIR/build-tools" -type f -name zipalign | sort -V | tail -1)"
           test -n "$APKSIGNER"; test -n "$AAPT"; test -n "$APKANALYZER"; test -n "$ZIPALIGN"
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           BADGING="$("$AAPT" dump badging "$APK")"
           echo "$BADGING" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
-          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='25' versionName='2.3.0'"
+          echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='26' versionName='2.3.1'"
           MIN_SDK="$("$APKANALYZER" manifest min-sdk "$APK")"
           test "$MIN_SDK" = "26"
           ENTRIES="$(unzip -Z1 "$APK")"
           for ABI in armeabi-v7a arm64-v8a; do echo "$ENTRIES" | grep -q "^lib/$ABI/"; done
           "$ZIPALIGN" -c -v 4 "$APK"
           sha256sum "$APK" > artifacts/SHA256SUMS.txt
+          rm -f android/app/upload-keystore.jks android-signing/upload-keystore.jks
       - uses: actions/upload-artifact@v4
         with:
-          name: Dou-Expo-v2.3.0-Android-APK
+          name: Dou-Expo-v2.3.1-Stable-Signed-APK
           path: artifacts/*
           if-no-files-found: error
-          retention-days: 14
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Dou Expo v2.3.0
-          generate_release_notes: true
-          files: |
-            artifacts/Dou-Expo-v2.3.0-debug.apk
-            artifacts/SHA256SUMS.txt
+          retention-days: 30

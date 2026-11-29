@@ -74,6 +74,19 @@ jobs:
           test "$MIN_SDK" = "26"
           "$ZIPALIGN" -c -v 4 artifacts/debug/Dou-Expo-v2.3.2-debug.apk
           sha256sum artifacts/debug/Dou-Expo-v2.3.2-debug.apk > artifacts/debug/SHA256SUMS.txt
+          cat > artifacts/debug/INSTALLATION.txt <<'EOF'
+          IMPORTANT: This is a DEBUG APK, not a persistent release-signed update.
+          Android debug signing keys are generated on CI runners and may differ between workflow runs.
+          If an older Dou Expo installation has a different signing certificate, Android rejects this APK
+          as an update (commonly INSTALL_FAILED_UPDATE_INCOMPATIBLE / "App not installed").
+          Do NOT uninstall the existing app to try this debug APK if its app data matters.
+          For an in-place update, use the Stable Signed APK built with the same persistent keystore
+          that signed the currently installed app. Stable release signing is skipped until all four
+          ANDROID_KEYSTORE_* / ANDROID_KEY_* repository Actions secrets are configured correctly.
+          Package: com.mrazavi.douexpo.v2
+          Version: 2.3.2 (versionCode 27)
+          Minimum Android: 8.0 (API 26)
+          EOF
 
       - name: Upload installable debug APK
         uses: actions/upload-artifact@v4
@@ -187,6 +200,10 @@ jobs:
           ZIPALIGN="$(find "$SDK_DIR/build-tools" -type f -name zipalign | sort -V | tail -1)"
           test -n "$APKSIGNER"; test -n "$AAPT"; test -n "$APKANALYZER"; test -n "$ZIPALIGN"
           "$APKSIGNER" verify --verbose --print-certs "$APK"
+          KEY_CERT_SHA="$(keytool -exportcert -keystore android-signing/upload-keystore.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | sha256sum | awk '{print toupper($1)}')"
+          APK_CERT_SHA="$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          test -n "$KEY_CERT_SHA" && test "$APK_CERT_SHA" = "$KEY_CERT_SHA" || { echo "Release APK certificate does not match configured persistent keystore alias"; exit 1; }
+          echo "Verified APK signer matches the persistent keystore certificate."
           BADGING="$("$AAPT" dump badging "$APK")"
           echo "$BADGING" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
           echo "$BADGING" | grep -q "package: name='com.mrazavi.douexpo.v2' versionCode='27' versionName='2.3.2'"

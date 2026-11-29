@@ -388,7 +388,10 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         val activeSession = session ?: throw IllegalStateException("Camera session is not ready")
         // In manual-focus mode the requested lens position is already applied.
         // Otherwise trigger AF and wait briefly for a locked result before exposing.
-        if (selectedFocusDiopters < 0f) {
+        val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
+        val afModes = characteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        val supportsAutoFocus = afModes?.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) == true
+        if (selectedFocusDiopters < 0f && supportsAutoFocus) {
           val previewTarget = previewSurface ?: throw IllegalStateException("Preview surface is unavailable")
           val focusRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(previewTarget)
@@ -399,7 +402,11 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
             else set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
           }
           val stillStarted = AtomicBoolean(false)
-          val focusFallback = Runnable { issueStillCapture(camera, activeSession, captureId, h) }
+          val focusFallback = Runnable {
+            if (stillStarted.compareAndSet(false, true)) {
+              issueStillCapture(camera, activeSession, captureId, h)
+            }
+          }
           h.postDelayed(focusFallback, 900L)
           activeSession.capture(focusRequest.build(), object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(
@@ -429,15 +436,8 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
               }
             }
           }, h)
-          // If the callback never reports a terminal AF state, the fallback still
-          // permits capture; the overall 10-second capture timeout remains active.
-          h.postDelayed(Runnable {
-            if (stillStarted.compareAndSet(false, true)) {
-              h.removeCallbacks(focusFallback)
-              issueStillCapture(camera, activeSession, captureId, h)
-            }
-          }, 950L)
         } else {
+          // Fixed-focus cameras and manual-focus mode must not send an unsupported AF trigger.
           issueStillCapture(camera, activeSession, captureId, h)
         }
       } catch (e: Exception) {

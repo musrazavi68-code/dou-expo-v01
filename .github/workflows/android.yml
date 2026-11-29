@@ -5,9 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Keep in-progress Android builds alive when newer commits are pushed.
+# GitHub queues newer runs in this concurrency group instead of cancelling active work.
 concurrency:
   group: dou-expo-android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   build:
     name: Build debug APK and optional stable release

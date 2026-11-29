@@ -7,6 +7,8 @@ import android.graphics.SurfaceTexture
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.view.View
 import android.hardware.camera2.*
 import android.media.Image
@@ -51,6 +53,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private var isoRange: android.util.Range<Int>? = null
   private var exposureRange: android.util.Range<Long>? = null
   private var focusMax = 0f
+  private var autofocusMode = CaptureRequest.CONTROL_AF_MODE_OFF
   private var selectedFacing = "back"
   private var selectedIso = 0
   private var selectedExposureNs = 0L
@@ -65,6 +68,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   // Invalidates late Camera2 callbacks after close/reopen or a facing change.
   private var cameraGeneration = 0L
   private var pendingCaptureId = 0
+  // Match each JPEG to its Camera2 capture timestamp so a late frame cannot be
+  // incorrectly delivered as the result of a newer shutter request.
+  private var pendingCaptureTimestampNs = 0L
   private var captureTimeout: Runnable? = null
 
   init {
@@ -131,6 +137,12 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
       exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
       focusMax = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+      val supportedAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList() ?: emptyList()
+      autofocusMode = when {
+        supportedAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        supportedAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> CaptureRequest.CONTROL_AF_MODE_OFF
+      }
       flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
       manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
@@ -183,6 +195,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         ?.maxByOrNull { it.width * it.height } ?: jpegSizes?.maxByOrNull { it.width * it.height }
         ?: size
       texture.setDefaultBufferSize(size.width, size.height)
+      preview.post { configurePreviewTransform(preview.width, preview.height, size) }
       val newPreviewSurface = Surface(texture)
       previewSurface?.release()
       previewSurface = newPreviewSurface
@@ -193,15 +206,23 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         try {
           image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
           val capturedImage = image
+          val captureId = pendingCaptureId
+          val expectedTimestamp = pendingCaptureTimestampNs
+          // ImageReader can still deliver a frame after timeout/camera restart.
+          // Never associate it with a later shutter request.
+          if (!capturePending.get() || captureId <= 0 || expectedTimestamp <= 0L ||
+            capturedImage.timestamp != expectedTimestamp) {
+            return@setOnImageAvailableListener
+          }
           val buffer = capturedImage.planes[0].buffer
           val bytes = ByteArray(buffer.remaining())
           buffer.get(bytes)
           val file = File(context.cacheDir, "dou-shot-${System.currentTimeMillis()}.jpg")
           FileOutputStream(file).use { it.write(bytes) }
-          val captureId = pendingCaptureId
-          if (capturePending.get() && captureId > 0) {
-            capturePending.set(false)
+          if (pendingCaptureId == captureId && pendingCaptureTimestampNs == capturedImage.timestamp &&
+            capturePending.compareAndSet(true, false)) {
             pendingCaptureId = 0
+            pendingCaptureTimestampNs = 0L
             captureTimeout?.let { handler?.removeCallbacks(it) }
             captureTimeout = null
             onPhotoCaptured(mapOf("uri" to Uri.fromFile(file).toString(), "width" to capturedImage.width, "height" to capturedImage.height, "captureId" to captureId))
@@ -212,6 +233,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
           val failedCaptureId = pendingCaptureId
           if (failedCaptureId > 0) {
             pendingCaptureId = 0
+            pendingCaptureTimestampNs = 0L
             capturePending.set(false)
             captureTimeout?.let { handler?.removeCallbacks(it) }
             captureTimeout = null
@@ -297,7 +319,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
       builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, selectedFocusDiopters.coerceIn(0f, focusMax))
     } else {
-      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+      builder.set(CaptureRequest.CONTROL_AF_MODE, autofocusMode)
     }
     if (selectedAwb >= 0) {
       builder.set(CaptureRequest.CONTROL_AWB_MODE, selectedAwb)
@@ -336,13 +358,16 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     if (!capturePending.compareAndSet(false, true)) return
     val h = handler ?: run { capturePending.set(false); return }
     val captureId = requestedCapture
+    val generation = cameraGeneration
     pendingCaptureId = captureId
+    pendingCaptureTimestampNs = 0L
     val timeout = Runnable {
       if (pendingCaptureId == captureId) {
         pendingCaptureId = 0
+        pendingCaptureTimestampNs = 0L
         capturePending.set(false)
         captureTimeout = null
-        onCameraError(mapOf("message" to "Photo capture timed out. Please try again.", "captureId" to captureId))
+        onCameraError(mapOf("message" to "Photo capture timed out while focusing. Please try again.", "captureId" to captureId))
       }
     }
     captureTimeout = timeout
@@ -352,39 +377,112 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         val camera = device ?: throw IllegalStateException("Camera is not ready")
         val activeSession = session ?: throw IllegalStateException("Camera session is not ready")
         val reader = jpegReader ?: throw IllegalStateException("Photo output is not ready")
-        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-          addTarget(reader.surface)
-          set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-          val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
-          val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-          val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
-          val deviceDegrees = when (rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-          val facing = characteristics?.get(CameraCharacteristics.LENS_FACING)
-          val jpegOrientation = if (facing == CameraCharacteristics.LENS_FACING_FRONT) (sensorOrientation + deviceDegrees) % 360 else (sensorOrientation - deviceDegrees + 360) % 360
-          set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-          applyManualControls(this)
+        if (generation != cameraGeneration) throw IllegalStateException("Camera changed before capture")
+        val autofocusAvailable = selectedFocusDiopters < 0f && autofocusMode != CaptureRequest.CONTROL_AF_MODE_OFF
+        if (!autofocusAvailable) {
+          issueStillCapture(camera, activeSession, reader, captureId, generation, h)
+          return@post
         }
-        activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
-          override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-            if (pendingCaptureId == captureId) {
-              pendingCaptureId = 0
-              capturePending.set(false)
-              captureTimeout?.let { h.removeCallbacks(it) }
-              captureTimeout = null
+        val previewBuilder = previewRequest ?: throw IllegalStateException("Preview request is not ready")
+        previewBuilder.set(CaptureRequest.CONTROL_AF_MODE, autofocusMode)
+        previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+        val completed = AtomicBoolean(false)
+        var framesRemaining = 20
+        val finishFocus: () -> Unit = {
+          if (completed.compareAndSet(false, true) && pendingCaptureId == captureId && generation == cameraGeneration) {
+            try {
+              previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+              activeSession.setRepeatingRequest(previewBuilder.build(), null, h)
+              issueStillCapture(camera, activeSession, reader, captureId, generation, h)
+            } catch (e: Exception) {
+              failCapture(captureId, e.message ?: "Unable to finish autofocus", h)
             }
-            onCameraError(mapOf("message" to "Still capture failed: ${failure.reason}", "captureId" to captureId))
+          }
+        }
+        val focusCallback = object : CameraCaptureSession.CaptureCallback() {
+          override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (generation != cameraGeneration || pendingCaptureId != captureId) return
+            val state = result.get(CaptureResult.CONTROL_AF_STATE)
+            if (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+              state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
+              state == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED) {
+              finishFocus()
+            } else if (--framesRemaining <= 0) {
+              finishFocus()
+            }
+          }
+          override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+            finishFocus()
+          }
+        }
+        activeSession.capture(previewBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+          override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (generation != cameraGeneration || pendingCaptureId != captureId) return
+            try {
+              previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+              activeSession.setRepeatingRequest(previewBuilder.build(), focusCallback, h)
+            } catch (_: Exception) { finishFocus() }
+          }
+          override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+            finishFocus()
           }
         }, h)
       } catch (e: Exception) {
-        if (pendingCaptureId == captureId) {
-          pendingCaptureId = 0
-          capturePending.set(false)
-          captureTimeout?.let { h.removeCallbacks(it) }
-          captureTimeout = null
-        }
-        onCameraError(mapOf("message" to (e.message ?: "Still capture failed"), "captureId" to captureId))
+        failCapture(captureId, e.message ?: "Still capture failed", h)
       }
     }
+  }
+
+  private fun issueStillCapture(
+    camera: CameraDevice,
+    activeSession: CameraCaptureSession,
+    reader: ImageReader,
+    captureId: Int,
+    generation: Long,
+    h: Handler
+  ) {
+    if (pendingCaptureId != captureId || generation != cameraGeneration) return
+    try {
+      val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+        addTarget(reader.surface)
+        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
+        val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val rotation = if (android.os.Build.VERSION.SDK_INT >= 30) {
+          display?.rotation ?: Surface.ROTATION_0
+        } else {
+          @Suppress("DEPRECATION")
+          (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+        }
+        val deviceDegrees = when (rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+        val facing = characteristics?.get(CameraCharacteristics.LENS_FACING)
+        val jpegOrientation = if (facing == CameraCharacteristics.LENS_FACING_FRONT) (sensorOrientation + deviceDegrees) % 360 else (sensorOrientation - deviceDegrees + 360) % 360
+        set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+        applyManualControls(this)
+      }
+      activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(s: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+          if (pendingCaptureId == captureId && generation == cameraGeneration) {
+            pendingCaptureTimestampNs = timestamp
+          }
+        }
+        override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+          failCapture(captureId, "Still capture failed: ${failure.reason}", h)
+        }
+      }, h)
+    } catch (e: Exception) {
+      failCapture(captureId, e.message ?: "Still capture failed", h)
+    }
+  }
+
+  private fun failCapture(captureId: Int, message: String, h: Handler) {
+    if (pendingCaptureId != captureId) return
+    pendingCaptureId = 0
+    pendingCaptureTimestampNs = 0L
+    capturePending.set(false)
+    captureTimeout?.let { h.removeCallbacks(it) }
+    captureTimeout = null
+    onCameraError(mapOf("message" to message, "captureId" to captureId))
   }
 
   private fun closeCamera() {
@@ -393,6 +491,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     captureTimeout?.let { handler?.removeCallbacks(it) }
     captureTimeout = null
     pendingCaptureId = 0
+    pendingCaptureTimestampNs = 0L
     if (interruptedCaptureId > 0) {
       onCameraError(mapOf("message" to "Camera closed before photo capture completed", "captureId" to interruptedCaptureId))
     }
@@ -416,6 +515,12 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     if (preview.isAvailable) openCamera()
   }
 
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    if (hasWindowFocus && isAttachedToWindow && preview.isAvailable) openCamera()
+    else if (!hasWindowFocus) closeCamera()
+  }
+
   override fun onDetachedFromWindow() {
     closeCamera()
     thread?.quitSafely()
@@ -424,8 +529,42 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     super.onDetachedFromWindow()
   }
 
-  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { openCamera() }
-  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+  private fun configurePreviewTransform(viewWidth: Int, viewHeight: Int, bufferSize: Size? = null) {
+    if (viewWidth <= 0 || viewHeight <= 0) return
+    val output = bufferSize ?: run {
+      val map = cameraId?.let { cameraManager?.getCameraCharacteristics(it)?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
+      val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: return
+      sizes.filter { it.width <= 1920 && it.height <= 1080 }.maxByOrNull { it.width * it.height }
+        ?: sizes.maxByOrNull { it.width * it.height } ?: return
+    }
+    val rotation = preview.display?.rotation ?: Surface.ROTATION_0
+    val sensorOrientation = cameraId?.let { cameraManager?.getCameraCharacteristics(it)?.get(CameraCharacteristics.SENSOR_ORIENTATION) } ?: 0
+    val relativeRotation = (sensorOrientation - rotation * 90 + 360) % 360
+    val matrix = Matrix()
+    val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+    val bufferRect = if (relativeRotation == 90 || relativeRotation == 270) {
+      RectF(0f, 0f, output.height.toFloat(), output.width.toFloat())
+    } else {
+      RectF(0f, 0f, output.width.toFloat(), output.height.toFloat())
+    }
+    val centerX = viewRect.centerX()
+    val centerY = viewRect.centerY()
+    bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER)
+    val scale = max(viewWidth.toFloat() / bufferRect.width(), viewHeight.toFloat() / bufferRect.height())
+    matrix.postScale(scale, scale, centerX, centerY)
+    if (relativeRotation == 90 || relativeRotation == 270) matrix.postRotate(relativeRotation.toFloat(), centerX, centerY)
+    if (selectedFacing == "front") matrix.postScale(-1f, 1f, centerX, centerY)
+    preview.setTransform(matrix)
+  }
+
+  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+    openCamera()
+    configurePreviewTransform(width, height)
+  }
+  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+    configurePreviewTransform(width, height)
+  }
   override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean { closeCamera(); return true }
   override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
 
@@ -436,18 +575,16 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       if (image.planes.isEmpty()) return
       val plane = image.planes[0]; val data = plane.buffer
       val w = image.width; val h = image.height; val row = plane.rowStride; val pixel = plane.pixelStride
-      val out = ArrayList<Float>(256); val step = 8
+      val out = FloatArray(512); var count = 0; val step = 8
       for (y in step until h - step step step) for (x in step until w - step step step) {
         val index = y * row + x * pixel
         val left = data.get(index - pixel).toInt() and 255
         val right = data.get(index + pixel).toInt() and 255
         val up = data.get(index - row).toInt() and 255
         val down = data.get(index + row).toInt() and 255
-        if (kotlin.math.abs(right - left) + kotlin.math.abs(down - up) > 105) { out.add(x.toFloat() / w); out.add(y.toFloat() / h) }
+        if (kotlin.math.abs(right - left) + kotlin.math.abs(down - up) > 105 && count + 1 < out.size) { out[count++] = x.toFloat() / w; out[count++] = y.toFloat() / h }
       }
-      val result = FloatArray(out.size)
-      for (i in out.indices) result[i] = out[i]
-      points = result; postInvalidateOnAnimation()
+      points = out.copyOf(count); postInvalidateOnAnimation()
     }
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas); val current = points; val radius = 2f * resources.displayMetrics.density

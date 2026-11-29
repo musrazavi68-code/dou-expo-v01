@@ -54,6 +54,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private var isoRange: android.util.Range<Int>? = null
   private var exposureRange: android.util.Range<Long>? = null
   private var focusMax = 0f
+  private var maxDigitalZoom = 1f
   private var selectedFacing = "back"
   private var selectedIso = 0
   private var selectedExposureNs = 0L
@@ -134,6 +135,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
       exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
       focusMax = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+      maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f).coerceAtLeast(1f)
       flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
       manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
@@ -346,7 +348,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       val chars = cameraId?.let { cameraManager?.getCameraCharacteristics(it) }
       val active = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
       if (active != null) {
-        val factor = 1f + selectedZoom * 4f
+        // Respect the camera's advertised digital-zoom limit; a fixed 5x crop
+        // can produce invalid requests on devices whose maximum is lower.
+        val factor = 1f + selectedZoom * (maxDigitalZoom - 1f)
         val w = (active.width() / factor).toInt()
         val h = (active.height() / factor).toInt()
         val cx = active.centerX(); val cy = active.centerY()

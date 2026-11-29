@@ -233,6 +233,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
           val failedCaptureId = pendingCaptureId
           if (failedCaptureId > 0) {
             pendingCaptureId = 0
+            pendingCaptureTimestampNs = 0L
             capturePending.set(false)
             captureTimeout?.let { handler?.removeCallbacks(it) }
             captureTimeout = null

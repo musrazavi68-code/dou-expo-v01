@@ -409,13 +409,19 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
             stale.close()
           }
         }
-        val supportsAutoFocus = selectedFocusDiopters < 0f && availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO)
+        val captureAfMode = when {
+          availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+          availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+          availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+          else -> CaptureRequest.CONTROL_AF_MODE_OFF
+        }
+        val supportsAutoFocus = selectedFocusDiopters < 0f && captureAfMode != CaptureRequest.CONTROL_AF_MODE_OFF
         if (supportsAutoFocus) {
           val previewTarget = previewSurface ?: throw IllegalStateException("Preview surface is unavailable")
           val focusRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(previewTarget)
             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_MODE, captureAfMode)
             set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
             if (selectedAwb >= 0) set(CaptureRequest.CONTROL_AWB_MODE, selectedAwb)
             else set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)

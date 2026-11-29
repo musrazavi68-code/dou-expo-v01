@@ -13,6 +13,7 @@
 - Camera opening now marks the asynchronous open operation as pending to prevent duplicate concurrent `openCamera` requests.
 - Preview transform is recalculated on surface size changes and applies sensor/display rotation, center-crop scaling, and front-camera preview mirroring.
 - Still capture triggers Camera2 autofocus when supported and waits for a focused/locked AF state (with a bounded frame/time fallback) before issuing the JPEG request.
+- JPEG frames are correlated with the Camera2 capture-start timestamp; late ImageReader frames after timeout or camera restart are discarded instead of being attributed to a newer shutter request.
 - Camera generation tokens invalidate stale callbacks after close/reopen or camera-facing changes; window focus loss closes the camera and focus regain attempts to reopen it.
 - Focus-peaking edge points are stored in a bounded primitive buffer to avoid per-frame boxed-float allocation.
 

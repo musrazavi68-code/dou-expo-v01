@@ -54,6 +54,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private var isoRange: android.util.Range<Int>? = null
   private var exposureRange: android.util.Range<Long>? = null
   private var focusMax = 0f
+  private var availableAfModes: List<Int> = emptyList()
   private var maxDigitalZoom = 1f
   private var selectedFacing = "back"
   private var selectedIso = 0
@@ -135,6 +136,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
       exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
       focusMax = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+      availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList() ?: emptyList()
       maxDigitalZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f).coerceAtLeast(1f)
       flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) ?: false
       val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
@@ -308,8 +310,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     val centerX = viewRect.centerX()
     val centerY = viewRect.centerY()
     val transform = Matrix()
-    transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
-    val scale = max(viewHeight / bufferHeight, viewWidth / bufferWidth)
+    // Map the camera buffer into the view, then center-crop after rotation.
+    transform.setRectToRect(bufferRect, viewRect, Matrix.ScaleToFit.FILL)
+    val scale = max(viewWidth / bufferWidth, viewHeight / bufferHeight)
     transform.postScale(scale, scale, centerX, centerY)
     transform.postRotate(rotation.toFloat(), centerX, centerY)
     preview.setTransform(transform)
@@ -334,7 +337,13 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
       builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, selectedFocusDiopters.coerceIn(0f, focusMax))
     } else {
-      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+      val preferredAfMode = when {
+        availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+        else -> CaptureRequest.CONTROL_AF_MODE_OFF
+      }
+      builder.set(CaptureRequest.CONTROL_AF_MODE, preferredAfMode)
     }
     if (selectedAwb >= 0) {
       builder.set(CaptureRequest.CONTROL_AWB_MODE, selectedAwb)
@@ -392,10 +401,16 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         val activeSession = session ?: throw IllegalStateException("Camera session is not ready")
         // In manual-focus mode the requested lens position is already applied.
         // Otherwise trigger AF and wait briefly for a locked result before exposing.
-        val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
-        val afModes = characteristics?.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
-        val supportsAutoFocus = afModes?.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) == true
-        if (selectedFocusDiopters < 0f && supportsAutoFocus) {
+        // Drain any image left by a previous capture before associating the next
+        // ImageReader callback with this request ID.
+        jpegReader?.let { reader ->
+          while (true) {
+            val stale = try { reader.acquireNextImage() } catch (_: Exception) { null } ?: break
+            stale.close()
+          }
+        }
+        val supportsAutoFocus = selectedFocusDiopters < 0f && availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO)
+        if (supportsAutoFocus) {
           val previewTarget = previewSurface ?: throw IllegalStateException("Preview surface is unavailable")
           val focusRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(previewTarget)
@@ -420,8 +435,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
             ) {
               val state = result.get(CaptureResult.CONTROL_AF_STATE)
               if (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
-                  state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
-                  state == CaptureResult.CONTROL_AF_STATE_INACTIVE) {
+                  state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
                 if (stillStarted.compareAndSet(false, true)) {
                   h.removeCallbacks(focusFallback)
                   issueStillCapture(camera, activeSession, captureId, h)
@@ -513,6 +527,8 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     capturePending.set(false)
     opening = false
     cameraId = null
+    availableAfModes = emptyList()
+    peakingOverlay.clearPoints()
   }
 
   override fun onAttachedToWindow() {
@@ -536,6 +552,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private class FocusPeakingOverlay(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 48, 48); style = Paint.Style.FILL; alpha = 220 }
     @Volatile private var points: FloatArray = FloatArray(0)
+    fun clearPoints() { points = FloatArray(0); postInvalidateOnAnimation() }
     fun updateFromLuma(image: Image) {
       if (image.planes.isEmpty()) return
       val plane = image.planes[0]; val data = plane.buffer

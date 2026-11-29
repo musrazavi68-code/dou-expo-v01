@@ -68,6 +68,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   // Invalidates late Camera2 callbacks after close/reopen or a facing change.
   private var cameraGeneration = 0L
   private var pendingCaptureId = 0
+  // Match each JPEG to its Camera2 capture timestamp so a late frame cannot be
+  // incorrectly delivered as the result of a newer shutter request.
+  private var pendingCaptureTimestampNs = 0L
   private var captureTimeout: Runnable? = null
 
   init {
@@ -203,15 +206,23 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         try {
           image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
           val capturedImage = image
+          val captureId = pendingCaptureId
+          val expectedTimestamp = pendingCaptureTimestampNs
+          // ImageReader can still deliver a frame after timeout/camera restart.
+          // Never associate it with a later shutter request.
+          if (!capturePending.get() || captureId <= 0 || expectedTimestamp <= 0L ||
+            capturedImage.timestamp != expectedTimestamp) {
+            return@setOnImageAvailableListener
+          }
           val buffer = capturedImage.planes[0].buffer
           val bytes = ByteArray(buffer.remaining())
           buffer.get(bytes)
           val file = File(context.cacheDir, "dou-shot-${System.currentTimeMillis()}.jpg")
           FileOutputStream(file).use { it.write(bytes) }
-          val captureId = pendingCaptureId
-          if (capturePending.get() && captureId > 0) {
-            capturePending.set(false)
+          if (pendingCaptureId == captureId && pendingCaptureTimestampNs == capturedImage.timestamp &&
+            capturePending.compareAndSet(true, false)) {
             pendingCaptureId = 0
+            pendingCaptureTimestampNs = 0L
             captureTimeout?.let { handler?.removeCallbacks(it) }
             captureTimeout = null
             onPhotoCaptured(mapOf("uri" to Uri.fromFile(file).toString(), "width" to capturedImage.width, "height" to capturedImage.height, "captureId" to captureId))
@@ -348,9 +359,11 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     val captureId = requestedCapture
     val generation = cameraGeneration
     pendingCaptureId = captureId
+    pendingCaptureTimestampNs = 0L
     val timeout = Runnable {
       if (pendingCaptureId == captureId) {
         pendingCaptureId = 0
+        pendingCaptureTimestampNs = 0L
         capturePending.set(false)
         captureTimeout = null
         onCameraError(mapOf("message" to "Photo capture timed out while focusing. Please try again.", "captureId" to captureId))
@@ -447,6 +460,11 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
         applyManualControls(this)
       }
       activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(s: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+          if (pendingCaptureId == captureId && generation == cameraGeneration) {
+            pendingCaptureTimestampNs = timestamp
+          }
+        }
         override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
           failCapture(captureId, "Still capture failed: ${failure.reason}", h)
         }
@@ -459,6 +477,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   private fun failCapture(captureId: Int, message: String, h: Handler) {
     if (pendingCaptureId != captureId) return
     pendingCaptureId = 0
+    pendingCaptureTimestampNs = 0L
     capturePending.set(false)
     captureTimeout?.let { h.removeCallbacks(it) }
     captureTimeout = null
@@ -471,6 +490,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     captureTimeout?.let { handler?.removeCallbacks(it) }
     captureTimeout = null
     pendingCaptureId = 0
+    pendingCaptureTimestampNs = 0L
     if (interruptedCaptureId > 0) {
       onCameraError(mapOf("message" to "Camera closed before photo capture completed", "captureId" to interruptedCaptureId))
     }

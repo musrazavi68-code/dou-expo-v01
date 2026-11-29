@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Color
@@ -33,6 +35,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   val onCameraReady by EventDispatcher()
 
   private val preview = TextureView(context)
+  private var previewBufferSize: Size? = null
   private val peakingOverlay = FocusPeakingOverlay(context)
   private var yuvReader: ImageReader? = null
   private var previewSurface: Surface? = null
@@ -182,7 +185,9 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       val jpegSize = jpegSizes?.filter { it.width.toLong() * it.height.toLong() <= 12_000_000L }
         ?.maxByOrNull { it.width * it.height } ?: jpegSizes?.maxByOrNull { it.width * it.height }
         ?: size
+      previewBufferSize = size
       texture.setDefaultBufferSize(size.width, size.height)
+      configurePreviewTransform(preview.width, preview.height)
       val newPreviewSurface = Surface(texture)
       previewSurface?.release()
       previewSurface = newPreviewSurface
@@ -276,6 +281,36 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
     } catch (e: Exception) {
       onCameraError(mapOf("message" to (e.message ?: "Unable to configure preview")))
     }
+  }
+
+  // Preserve the camera buffer aspect ratio and compensate for sensor/display rotation.
+  private fun configurePreviewTransform(viewWidth: Int, viewHeight: Int) {
+    val buffer = previewBufferSize ?: return
+    if (viewWidth <= 0 || viewHeight <= 0) return
+    val characteristics = cameraId?.let { cameraManager?.getCameraCharacteristics(it) } ?: return
+    val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+    val displayRotation = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+    val deviceDegrees = when (displayRotation) {
+      Surface.ROTATION_90 -> 90
+      Surface.ROTATION_180 -> 180
+      Surface.ROTATION_270 -> 270
+      else -> 0
+    }
+    val isFront = characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+    val rotation = if (isFront) (sensorOrientation + deviceDegrees) % 360 else (sensorOrientation - deviceDegrees + 360) % 360
+    val swapDimensions = rotation == 90 || rotation == 270
+    val bufferWidth = if (swapDimensions) buffer.height.toFloat() else buffer.width.toFloat()
+    val bufferHeight = if (swapDimensions) buffer.width.toFloat() else buffer.height.toFloat()
+    val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+    val bufferRect = RectF(0f, 0f, bufferWidth, bufferHeight)
+    val centerX = viewRect.centerX()
+    val centerY = viewRect.centerY()
+    val transform = Matrix()
+    transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+    val scale = max(viewHeight / bufferHeight, viewWidth / bufferWidth)
+    transform.postScale(scale, scale, centerX, centerY)
+    transform.postRotate(rotation.toFloat(), centerX, centerY)
+    preview.setTransform(transform)
   }
 
   private fun applyManualControls(builder: CaptureRequest.Builder) {
@@ -425,7 +460,7 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
   }
 
   override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { openCamera() }
-  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) { configurePreviewTransform(width, height) }
   override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean { closeCamera(); return true }
   override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
 

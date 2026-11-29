@@ -386,40 +386,105 @@ class DouExpoCameraView(context: Context, appContext: AppContext) : ExpoView(con
       try {
         val camera = device ?: throw IllegalStateException("Camera is not ready")
         val activeSession = session ?: throw IllegalStateException("Camera session is not ready")
-        val reader = jpegReader ?: throw IllegalStateException("Photo output is not ready")
-        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-          addTarget(reader.surface)
-          set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-          val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
-          val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-          val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
-          val deviceDegrees = when (rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-          val facing = characteristics?.get(CameraCharacteristics.LENS_FACING)
-          val jpegOrientation = if (facing == CameraCharacteristics.LENS_FACING_FRONT) (sensorOrientation + deviceDegrees) % 360 else (sensorOrientation - deviceDegrees + 360) % 360
-          set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
-          applyManualControls(this)
-        }
-        activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
-          override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-            if (pendingCaptureId == captureId) {
-              pendingCaptureId = 0
-              capturePending.set(false)
-              captureTimeout?.let { h.removeCallbacks(it) }
-              captureTimeout = null
-            }
-            onCameraError(mapOf("message" to "Still capture failed: ${failure.reason}", "captureId" to captureId))
+        // In manual-focus mode the requested lens position is already applied.
+        // Otherwise trigger AF and wait briefly for a locked result before exposing.
+        if (selectedFocusDiopters < 0f) {
+          val previewTarget = previewSurface ?: throw IllegalStateException("Preview surface is unavailable")
+          val focusRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(previewTarget)
+            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            if (selectedAwb >= 0) set(CaptureRequest.CONTROL_AWB_MODE, selectedAwb)
+            else set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
           }
-        }, h)
-      } catch (e: Exception) {
-        if (pendingCaptureId == captureId) {
-          pendingCaptureId = 0
-          capturePending.set(false)
-          captureTimeout?.let { h.removeCallbacks(it) }
-          captureTimeout = null
+          val stillStarted = AtomicBoolean(false)
+          val focusFallback = Runnable { issueStillCapture(camera, activeSession, captureId, h) }
+          h.postDelayed(focusFallback, 900L)
+          activeSession.capture(focusRequest.build(), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+              session: CameraCaptureSession,
+              request: CaptureRequest,
+              result: TotalCaptureResult
+            ) {
+              val state = result.get(CaptureResult.CONTROL_AF_STATE)
+              if (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                  state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
+                  state == CaptureResult.CONTROL_AF_STATE_INACTIVE) {
+                if (stillStarted.compareAndSet(false, true)) {
+                  h.removeCallbacks(focusFallback)
+                  issueStillCapture(camera, activeSession, captureId, h)
+                }
+              }
+            }
+
+            override fun onCaptureFailed(
+              session: CameraCaptureSession,
+              request: CaptureRequest,
+              failure: CaptureFailure
+            ) {
+              if (stillStarted.compareAndSet(false, true)) {
+                h.removeCallbacks(focusFallback)
+                issueStillCapture(camera, activeSession, captureId, h)
+              }
+            }
+          }, h)
+          // If the callback never reports a terminal AF state, the fallback still
+          // permits capture; the overall 10-second capture timeout remains active.
+          h.postDelayed(Runnable {
+            if (stillStarted.compareAndSet(false, true)) {
+              h.removeCallbacks(focusFallback)
+              issueStillCapture(camera, activeSession, captureId, h)
+            }
+          }, 950L)
+        } else {
+          issueStillCapture(camera, activeSession, captureId, h)
         }
-        onCameraError(mapOf("message" to (e.message ?: "Still capture failed"), "captureId" to captureId))
+      } catch (e: Exception) {
+        failPendingCapture(captureId, h, e.message ?: "Still capture failed")
       }
     }
+  }
+
+  private fun issueStillCapture(
+    camera: CameraDevice,
+    activeSession: CameraCaptureSession,
+    captureId: Int,
+    h: Handler
+  ) {
+    if (pendingCaptureId != captureId) return
+    try {
+      val reader = jpegReader ?: throw IllegalStateException("Photo output is not ready")
+      val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+        addTarget(reader.surface)
+        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        val characteristics = cameraManager?.getCameraCharacteristics(cameraId ?: "")
+        val sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+        val deviceDegrees = when (rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+        val facing = characteristics?.get(CameraCharacteristics.LENS_FACING)
+        val jpegOrientation = if (facing == CameraCharacteristics.LENS_FACING_FRONT) (sensorOrientation + deviceDegrees) % 360 else (sensorOrientation - deviceDegrees + 360) % 360
+        set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+        applyManualControls(this)
+      }
+      activeSession.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+          failPendingCapture(captureId, h, "Still capture failed: ${failure.reason}")
+        }
+      }, h)
+    } catch (e: Exception) {
+      failPendingCapture(captureId, h, e.message ?: "Still capture failed")
+    }
+  }
+
+  private fun failPendingCapture(captureId: Int, h: Handler, message: String) {
+    if (pendingCaptureId == captureId) {
+      pendingCaptureId = 0
+      capturePending.set(false)
+      captureTimeout?.let { h.removeCallbacks(it) }
+      captureTimeout = null
+    }
+    onCameraError(mapOf("message" to message, "captureId" to captureId))
   }
 
   private fun closeCamera() {
